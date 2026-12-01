@@ -1,3 +1,4 @@
+import difflib
 import gzip
 import logging
 import os
@@ -1155,6 +1156,92 @@ def process_latex_source(arxiv_id: Optional[str] = None, keep_comments: bool = T
         return extract_abstract(content)
 
     return content
+
+_VERSION_RE = re.compile(r'[vV]?([1-9]\d*)')
+_VERSION_SUFFIX_RE = re.compile(r'v\d+$')
+
+
+def normalize_version(version) -> str:
+    """Normalize an arXiv version given as ``"v2"``, ``"2"`` or ``2`` to ``"v2"``.
+
+    Raises:
+        ValueError: If the value is not a positive version number.
+    """
+    match = _VERSION_RE.fullmatch(str(version).strip())
+    if not match:
+        raise ValueError(f"Invalid arXiv version: {version!r} (expected e.g. 'v2' or '2')")
+    return f"v{match.group(1)}"
+
+
+def versioned_arxiv_id(arxiv_id: str, version) -> str:
+    """Return the arXiv ID pinned to a version, e.g. ``("2303.08774", 2)`` -> ``"2303.08774v2"``.
+
+    Any version already present in ``arxiv_id`` (or in an arXiv URL) is replaced.
+    """
+    base_id = _VERSION_SUFFIX_RE.sub("", extract_arxiv_id(arxiv_id))
+    return f"{base_id}{normalize_version(version)}"
+
+
+def diff_texts(old: str, new: str, old_label: str = "old", new_label: str = "new",
+               context_lines: int = 3) -> str:
+    """Return a line-based unified diff between two texts.
+
+    Returns an empty string when the texts are identical.
+    """
+    diff = difflib.unified_diff(
+        old.splitlines(),
+        new.splitlines(),
+        fromfile=old_label,
+        tofile=new_label,
+        n=context_lines,
+        lineterm="",
+    )
+    return "\n".join(diff)
+
+
+def diff_versions(arxiv_id: str, old_version, new_version, context_lines: int = 3,
+                  use_cache: bool = True, **kwargs) -> Optional[str]:
+    """
+    Return a unified diff between two versions of the same arXiv paper.
+
+    Each version is downloaded and processed with ``process_latex_source``, then the
+    two results are compared line by line.
+
+    Args:
+        arxiv_id: The arXiv ID or URL of the paper (any version in it is ignored)
+        old_version: The older version, e.g. ``"v2"``, ``"2"`` or ``2``
+        new_version: The newer version, e.g. ``"v3"``, ``"3"`` or ``3``
+        context_lines: Number of unchanged lines shown around each change
+        use_cache: Whether to use cached files if they exist (default: True, since a
+            specific version of a paper never changes)
+        **kwargs: Text-processing options passed to ``process_latex_source``
+            (e.g. ``keep_comments``, ``remove_appendix_section``, ``abstract_only``,
+            ``expand_macros_flag``, ``cache_dir``)
+
+    Returns:
+        The unified diff (an empty string if the two versions are identical), or
+        None if either version could not be processed.
+
+    Raises:
+        ValueError: If a version is invalid or an unsupported option is passed.
+    """
+    for unsupported in ("local_folder", "figure_paths_only"):
+        if kwargs.get(unsupported):
+            raise ValueError(f"diff_versions does not support {unsupported}")
+
+    old_id = versioned_arxiv_id(arxiv_id, old_version)
+    new_id = versioned_arxiv_id(arxiv_id, new_version)
+
+    texts = []
+    for versioned_id in (old_id, new_id):
+        text = process_latex_source(versioned_id, use_cache=use_cache, **kwargs)
+        if text is None:
+            logging.error(f"Could not get LaTeX source for {versioned_id}")
+            return None
+        texts.append(text)
+
+    return diff_texts(texts[0], texts[1], old_id, new_id, context_lines=context_lines)
+
 
 def check_source_available(arxiv_id: str) -> bool:
     """Check if source files are available by checking the format page."""
