@@ -87,17 +87,8 @@ arxiv-to-prompt 2303.08774 --expand-macros
 arxiv-to-prompt 1706.03762v1
 
 # Show what changed between two versions of a paper as a unified diff
-arxiv-to-prompt 1706.03762 --diff v1 v7
-
-# Other flags apply to both versions before diffing
-arxiv-to-prompt 1706.03762 --diff v1 v7 --no-comments --no-appendix
-arxiv-to-prompt 1706.03762 --diff v1 v7 --section "Introduction"
-
-# Show more unchanged lines around each change (default: 3)
-arxiv-to-prompt 1706.03762 --diff v1 v7 --diff-context 10
-
-# Ask an LLM to summarize the changes
-arxiv-to-prompt 1706.03762 --diff v1 v7 --no-comments | llm -s "summarize what changed between these two versions"
+# (use --diff-context N to change the lines of context around each change, default 3)
+arxiv-to-prompt 1706.03762 --diff v6 v7
 
 # Print token count (requires pip install 'arxiv-to-prompt[tokens]')
 arxiv-to-prompt 2303.08774 --token-count
@@ -109,6 +100,14 @@ arxiv-to-prompt 2303.08774 --no-comments --no-appendix --token-count
 
 # Combine with the `llm` library from https://github.com/simonw/llm to chat about the paper
 arxiv-to-prompt 1706.03762 | llm -s "explain this paper"
+
+# Or pipe a version diff to ask what changed
+arxiv-to-prompt 1706.03762 --diff v6 v7 | llm -m openrouter/openai/gpt-6.1-terra -s "what changed between these two paper versions of arXiv?"
+# Example response:
+#   In v7, the strikethrough was removed from all eight authors' email addresses.
+#   The addresses themselves did not change. The now-unused LaTeX `ulem` package,
+#   which provided the strikethrough formatting, was also removed. No changes to
+#   the paper's research content appear in the provided diff.
 ```
 
 ### Python API
@@ -148,7 +147,7 @@ latex_source = process_latex_source("2303.08774", expand_macros_flag=True)
 # Get a unified diff between two versions of a paper
 # (accepts the same text-processing options as process_latex_source)
 from arxiv_to_prompt import diff_versions
-diff = diff_versions("1706.03762", "v1", "v7", keep_comments=False)
+diff = diff_versions("1706.03762", "v6", "v7", keep_comments=False)
 
 # Count tokens (requires pip install 'arxiv-to-prompt[tokens]')
 from arxiv_to_prompt import count_tokens

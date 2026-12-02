@@ -17,6 +17,9 @@ htmlcov/
 .venv/
 venv/
 
+# uv lockfile (not tracked for this library)
+uv.lock
+
 # Editor and OS files
 .idea/
 .vscode/
