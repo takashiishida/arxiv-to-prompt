@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.0 (2026-12-01)
+- Add `--diff OLD NEW` to output a unified diff between two versions of the same paper (e.g. `arxiv-to-prompt 2303.08774 --diff v2 v3`). The diff is line-based on the flattened LaTeX source, and flags such as `--no-comments`, `--no-appendix`, `--section`, `--abstract`, `--expand-macros`, `--token-count` and `--copy` apply to both versions. Use `--diff-context N` to change the number of unchanged lines shown around each change (default: 3). Available as `diff_versions()` in the Python API.
+- Document that a specific version can be requested with a versioned ID (e.g. `arxiv-to-prompt 2303.08774v2`). Each version is cached separately.
+
 ## 0.15.0 (2026-11-23)
 - Require Python 3.11 or newer. Python 3.8, 3.9 and 3.10 are past end-of-life; pip keeps installing 0.14.1 on those versions.
 - Require filelock 4.2.1 or newer, which fixes a local file-overwrite vulnerability in `ReadWriteLock`. arxiv-to-prompt only uses `FileLock`, so earlier releases were not exposed.

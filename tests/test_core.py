@@ -40,6 +40,7 @@ from arxiv_to_prompt.core import (
     _arxiv_id_to_dir_name,
 )
 from arxiv_to_prompt.core import extract_arxiv_id, count_tokens
+from arxiv_to_prompt.core import normalize_version, versioned_arxiv_id, diff_texts, diff_versions
 from arxiv_to_prompt.cli import main
 
 
@@ -2071,3 +2072,268 @@ def test_process_latex_source_plain_gzip(temp_cache_dir, monkeypatch):
     result = process_latex_source(arxiv_id, cache_dir=str(temp_cache_dir))
     assert result is not None
     assert "Plain gz paper" in result
+
+
+# Tests for version diffing
+
+_DIFF_TEX_V1 = (
+    "\\documentclass{article}\n\\begin{document}\n"
+    "% draft note\n"
+    "\\section{Introduction}\nWe train for 3 days.\n"
+    "\\section{Method}\nSame method text.\n"
+    "\\end{document}\n"
+)
+_DIFF_TEX_V2 = (
+    "\\documentclass{article}\n\\begin{document}\n"
+    "% camera-ready note\n"
+    "\\section{Introduction}\nWe train for 5 days.\n"
+    "\\section{Method}\nSame method text.\n"
+    "\\end{document}\n"
+)
+
+
+def _mock_versioned_downloads(monkeypatch, sources: dict):
+    """Serve a different source archive per versioned arXiv ID; return the requested URLs."""
+    requested = []
+
+    def fake_get(url, *args, **kwargs):
+        requested.append(url)
+        versioned_id = url.rsplit("/e-print/", 1)[1]
+        return _FakeResponse(_make_tar_bytes({"main.tex": sources[versioned_id]}))
+
+    monkeypatch.setattr("arxiv_to_prompt.core.check_source_available", lambda _id: _id in sources)
+    monkeypatch.setattr("arxiv_to_prompt.core.requests.get", fake_get)
+    return requested
+
+
+@pytest.mark.parametrize("value,expected", [("v2", "v2"), ("2", "v2"), (2, "v2"), ("V10", "v10"), (" v3 ", "v3")])
+def test_normalize_version(value, expected):
+    assert normalize_version(value) == expected
+
+
+@pytest.mark.parametrize("value", ["", "v", "0", "v0", "abc", "v1.2", "-1", "2303.08774v2"])
+def test_normalize_version_invalid(value):
+    with pytest.raises(ValueError):
+        normalize_version(value)
+
+
+def test_versioned_arxiv_id():
+    assert versioned_arxiv_id("2303.08774", "v2") == "2303.08774v2"
+    assert versioned_arxiv_id("2303.08774", 3) == "2303.08774v3"
+    # An existing version is replaced
+    assert versioned_arxiv_id("2303.08774v5", "2") == "2303.08774v2"
+    assert versioned_arxiv_id("https://arxiv.org/abs/2303.08774v4", "v1") == "2303.08774v1"
+    # Old-style IDs
+    assert versioned_arxiv_id("math/0306374", "v2") == "math/0306374v2"
+    assert versioned_arxiv_id("math/0306374v1", "v2") == "math/0306374v2"
+
+
+def test_diff_texts():
+    old = "line one\nline two\nline three\n"
+    new = "line one\nline 2\nline three\n"
+    diff = diff_texts(old, new, "paper-v1", "paper-v2")
+    lines = diff.split("\n")
+    assert lines[0] == "--- paper-v1"
+    assert lines[1] == "+++ paper-v2"
+    assert "-line two" in lines
+    assert "+line 2" in lines
+    assert " line one" in lines
+
+    # No context lines
+    lines = diff_texts(old, new, context_lines=0).split("\n")
+    assert " line one" not in lines
+    assert "-line two" in lines
+
+    # Identical texts give an empty diff
+    assert diff_texts(old, old) == ""
+
+
+def test_diff_versions(temp_cache_dir, monkeypatch):
+    """End-to-end: each version is downloaded and cached separately, then diffed."""
+    requested = _mock_versioned_downloads(monkeypatch, {
+        "9999.80001v1": _DIFF_TEX_V1,
+        "9999.80001v2": _DIFF_TEX_V2,
+    })
+
+    diff = diff_versions("9999.80001", "v1", 2, cache_dir=str(temp_cache_dir))
+    lines = diff.split("\n")
+    assert lines[0] == "--- 9999.80001v1"
+    assert lines[1] == "+++ 9999.80001v2"
+    assert "-We train for 3 days." in lines
+    assert "+We train for 5 days." in lines
+    assert "-% draft note" in lines
+    assert not any(line[1:] == "Same method text." and line[0] in "+-" for line in lines)
+
+    assert requested == [
+        "https://arxiv.org/e-print/9999.80001v1",
+        "https://arxiv.org/e-print/9999.80001v2",
+    ]
+    assert _is_valid_cache_dir(temp_cache_dir / "9999.80001v1")
+    assert _is_valid_cache_dir(temp_cache_dir / "9999.80001v2")
+
+    # Versions are cached by default, and processing options apply to both sides
+    diff = diff_versions("9999.80001", "v1", "v2", cache_dir=str(temp_cache_dir), keep_comments=False)
+    assert len(requested) == 2
+    assert "draft note" not in diff
+    assert "+We train for 5 days." in diff.split("\n")
+
+
+def test_diff_versions_identical(temp_cache_dir, monkeypatch):
+    _mock_versioned_downloads(monkeypatch, {
+        "9999.80002v1": _DIFF_TEX_V1,
+        "9999.80002v2": _DIFF_TEX_V1,
+    })
+    assert diff_versions("9999.80002", 1, 2, cache_dir=str(temp_cache_dir)) == ""
+
+
+def test_diff_versions_missing_version(temp_cache_dir, monkeypatch):
+    """A version without source makes the diff fail instead of diffing against nothing."""
+    _mock_versioned_downloads(monkeypatch, {"9999.80003v1": _DIFF_TEX_V1})
+    assert diff_versions("9999.80003", "v1", "v2", cache_dir=str(temp_cache_dir)) is None
+
+
+def test_diff_versions_invalid_arguments():
+    with pytest.raises(ValueError):
+        diff_versions("9999.80004", "first", "v2")
+    with pytest.raises(ValueError):
+        diff_versions("9999.80004", "v1", "v2", local_folder="/tmp/somewhere")
+    with pytest.raises(ValueError):
+        diff_versions("9999.80004", "v1", "v2", figure_paths_only=True)
+
+
+def _mock_cli_versions(monkeypatch, contents: dict):
+    """Make the CLI's process_latex_source return fixed content per versioned ID."""
+    calls = []
+
+    def mock_process(**kwargs):
+        calls.append(kwargs)
+        return contents.get(kwargs["arxiv_id"])
+
+    monkeypatch.setattr("arxiv_to_prompt.cli.process_latex_source", mock_process)
+    return calls
+
+
+def test_cli_diff(monkeypatch, capsys):
+    calls = _mock_cli_versions(monkeypatch, {
+        "2303.08774v2": _DIFF_TEX_V1,
+        "2303.08774v3": _DIFF_TEX_V2,
+    })
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v2", "3", "--no-comments"])
+    main()
+
+    out = capsys.readouterr().out.split("\n")
+    assert out[0] == "--- 2303.08774v2"
+    assert out[1] == "+++ 2303.08774v3"
+    assert "-We train for 3 days." in out
+    assert "+We train for 5 days." in out
+
+    assert [c["arxiv_id"] for c in calls] == ["2303.08774v2", "2303.08774v3"]
+    assert all(c["keep_comments"] is False and c["use_cache"] is True for c in calls)
+
+
+def test_cli_diff_ignores_version_in_id(monkeypatch, capsys):
+    calls = _mock_cli_versions(monkeypatch, {
+        "2303.08774v1": _DIFF_TEX_V1,
+        "2303.08774v2": _DIFF_TEX_V2,
+    })
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "https://arxiv.org/abs/2303.08774v5", "--diff", "1", "2"])
+    main()
+    assert [c["arxiv_id"] for c in calls] == ["2303.08774v1", "2303.08774v2"]
+    assert "+We train for 5 days." in capsys.readouterr().out
+
+
+def test_cli_diff_context(monkeypatch, capsys):
+    _mock_cli_versions(monkeypatch, {
+        "2303.08774v1": _DIFF_TEX_V1,
+        "2303.08774v2": _DIFF_TEX_V2,
+    })
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v1", "v2", "--diff-context", "0"])
+    main()
+    out = capsys.readouterr().out.split("\n")
+    assert "+We train for 5 days." in out
+    assert " \\section{Introduction}" not in out
+
+
+def test_cli_diff_section(monkeypatch, capsys):
+    """--section restricts the diff to that section in both versions."""
+    _mock_cli_versions(monkeypatch, {
+        "2303.08774v1": _DIFF_TEX_V1,
+        "2303.08774v2": _DIFF_TEX_V2,
+    })
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v1", "v2", "--section", "Introduction"])
+    main()
+    out = capsys.readouterr().out
+    assert "+We train for 5 days." in out
+    assert "note" not in out
+
+    # An unchanged section gives no diff
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v1", "v2", "--section", "Method"])
+    main()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "No differences between 2303.08774v1 and 2303.08774v2." in captured.err
+
+
+def test_cli_diff_section_only_in_one_version(monkeypatch, capsys):
+    new_tex = _DIFF_TEX_V2.replace("\\end{document}", "\\section{Limitations}\nNew text.\n\\end{document}")
+    _mock_cli_versions(monkeypatch, {"2303.08774v1": _DIFF_TEX_V1, "2303.08774v2": new_tex})
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v1", "v2", "--section", "Limitations"])
+    main()
+    captured = capsys.readouterr()
+    assert "+New text." in captured.out.split("\n")
+    assert "Section 'Limitations' not found" in captured.err
+
+
+def test_cli_diff_identical(monkeypatch, capsys):
+    _mock_cli_versions(monkeypatch, {
+        "2303.08774v1": _DIFF_TEX_V1,
+        "2303.08774v2": _DIFF_TEX_V1,
+    })
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v1", "v2"])
+    main()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "No differences between 2303.08774v1 and 2303.08774v2." in captured.err
+
+
+def test_cli_diff_missing_version(monkeypatch, capsys):
+    _mock_cli_versions(monkeypatch, {"2303.08774v1": _DIFF_TEX_V1})
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v1", "v9"])
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Could not get LaTeX source for 2303.08774v9" in captured.err
+
+
+def test_cli_diff_token_count(monkeypatch, capsys):
+    _mock_cli_versions(monkeypatch, {
+        "2303.08774v1": _DIFF_TEX_V1,
+        "2303.08774v2": _DIFF_TEX_V2,
+    })
+    counted = []
+    monkeypatch.setattr("arxiv_to_prompt.cli.count_tokens", lambda text: counted.append(text) or 42)
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", "2303.08774", "--diff", "v1", "v2", "--token-count"])
+    main()
+    assert capsys.readouterr().out.strip() == "42"
+    assert counted[0].startswith("--- 2303.08774v1")
+
+
+@pytest.mark.parametrize("extra_args", [
+    ["2303.08774", "--diff", "v1"],                               # needs two versions
+    ["2303.08774", "--diff", "v1", "v1"],                         # same version twice
+    ["2303.08774", "--diff", "2", "v2"],                          # same version, different spelling
+    ["2303.08774", "--diff", "first", "v2"],                      # not a version
+    ["2303.08774", "--diff", "v1", "v2", "--figure-paths"],
+    ["2303.08774", "--diff", "v1", "v2", "--diff-context", "-1"],
+    ["2303.08774", "--diff-context", "5"],                        # --diff-context without --diff
+    ["--diff", "v1", "v2", "--local-folder", "/tmp/somewhere"],
+    ["--diff", "v1", "v2"],                                       # no paper given
+])
+def test_cli_diff_argument_errors(monkeypatch, extra_args):
+    _mock_cli_versions(monkeypatch, {})
+    monkeypatch.setattr("sys.argv", ["arxiv-to-prompt", *extra_args])
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 2
