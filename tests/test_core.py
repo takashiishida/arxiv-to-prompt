@@ -1766,6 +1766,15 @@ Result: \wrap{a{b}c}."""
     assert r"[\![a{b}c]\!]" in result
 
 
+def test_expand_macro_in_its_own_argument():
+    """Test a macro used inside its own argument."""
+    text = r"""\newcommand{\abs}[1]{\left|#1\right|}
+\newcommand{\f}[2]{#1/#2}
+A \abs{x + \abs{y}} and \f{\f{a}{b}}{\f{c}{d}} and the rest."""
+    result = expand_macros(text)
+    assert result == r"A \left|x + \left|y\right|\right| and a/b/c/d and the rest."
+
+
 def test_expand_multiple_usage_sites():
     """Test that all usage sites are expanded."""
     text = r"""\newcommand{\R}{\mathbb{R}}
