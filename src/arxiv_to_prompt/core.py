@@ -676,6 +676,10 @@ def _expand_single_macro(text: str, macro: MacroDefinition) -> str:
         usage_start = match.start()
         pos = match.end()
 
+        # Usage inside an argument of the previous one, already expanded below
+        if replacements and usage_start < replacements[-1][1]:
+            continue
+
         # Skip whitespace between command and first arg
         while pos < len(text) and text[pos] in ' \t\n':
             pos += 1
@@ -722,7 +726,7 @@ def _expand_single_macro(text: str, macro: MacroDefinition) -> str:
         # Substitute #1..#9 in body
         result = macro.body
         for i, arg in enumerate(args, 1):
-            result = result.replace(f'#{i}', arg)
+            result = result.replace(f'#{i}', _expand_single_macro(arg, macro))
 
         replacements.append((usage_start, pos, result))
 
